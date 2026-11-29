@@ -101,6 +101,20 @@ class Clipboard {
   @MainActor
   @discardableResult
   func copyCombined(_ items: [HistoryItem], plainText: Bool = false) -> Bool {
+    // Several images go on the pasteboard like a Finder copy: one item per image, each with a file URL.
+    // Telegram reads a combined RTFD document as text and pastes only the line breaks between the images.
+    if !plainText {
+      let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ShikeClipboard")
+      try? FileManager.default.removeItem(at: directory)
+      let images = HistoryDragPayload.separateImageItems(items: items, directory: directory)
+      if !images.isEmpty {
+        images.forEach { $0.setString("", forType: .fromMaccy) }
+        pasteboard.clearContents()
+        guard pasteboard.writeObjects(images) else { return false }
+        sync()
+        return true
+      }
+    }
     guard let combined = HistoryDragPayload.clipboardItem(items: items, plainText: plainText) else { return false }
     combined.setString("", forType: .fromMaccy)
     pasteboard.clearContents()

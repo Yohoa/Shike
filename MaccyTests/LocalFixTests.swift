@@ -291,6 +291,21 @@ final class LocalFixTests: XCTestCase { // swiftlint:disable:this type_body_leng
     XCTAssertEqual(item.types, [.string])
   }
 
+  func testSeveralImagesAlsoGoOnThePasteboardAsSeparateFiles() throws {
+    let (red, _) = try dragTestImage(.red)
+    let (blue, _) = try dragTestImage(.blue)
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ShikeTest-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let items = HistoryDragPayload.separateImageItems(items: [red, blue], directory: directory)
+    XCTAssertEqual(items.count, 2)
+    for item in items {
+      let url = try XCTUnwrap(item.string(forType: .fileURL).flatMap(URL.init(string:)))
+      XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+    }
+    XCTAssertTrue(HistoryDragPayload.separateImageItems(items: [red], directory: directory).isEmpty)
+    XCTAssertTrue(HistoryDragPayload.separateImageItems(items: [red, historyItem("text")], directory: directory).isEmpty)
+  }
+
   func testKeyboardRichPasteKeepsTextAndImage() throws {
     let (image, _) = try dragTestImage(.red)
     let item = try XCTUnwrap(HistoryDragPayload.clipboardItem(items: [historyItem("before"), image, historyItem("after")], plainText: false))

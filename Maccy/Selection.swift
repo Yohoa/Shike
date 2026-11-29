@@ -173,6 +173,16 @@ extension HistoryDragPayload {
     return item
   }
 
+  /// A selection of two or more images, each as its own pasteboard item with a file URL in `directory`.
+  /// Empty for any other selection.
+  static func separateImageItems(items: [HistoryItem], directory: URL) -> [NSPasteboardItem] {
+    guard items.count > 1, let contents = contents(items: items),
+          contents.allSatisfy({ $0.imageData != nil }),
+          (try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)) != nil,
+          let written = try? pasteboardItems(contents: contents, directory: directory) else { return [] }
+    return written
+  }
+
   static func isMixed(_ contents: [HistoryDragContent]) -> Bool {
     contents.contains(where: { $0.text != nil }) && contents.contains(where: { $0.imageData != nil })
   }
