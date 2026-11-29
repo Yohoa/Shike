@@ -183,6 +183,18 @@ extension HistoryDragPayload {
     return written
   }
 
+  /// A selection of text and images: the combined document first (WeChat reads it with text and images
+  /// in order), then each image as its own item with a file URL (Telegram and Claude only take images as
+  /// separate files). Empty for any other selection.
+  static func mixedClipboardItems(items: [HistoryItem], directory: URL) -> [NSPasteboardItem] {
+    guard let contents = contents(items: items), isMixed(contents),
+          let combined = combinedItem(contents: contents),
+          (try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)) != nil,
+          let images = try? pasteboardItems(contents: contents.filter { $0.imageData != nil }, directory: directory)
+    else { return [] }
+    return [combined] + images
+  }
+
   static func isMixed(_ contents: [HistoryDragContent]) -> Bool {
     contents.contains(where: { $0.text != nil }) && contents.contains(where: { $0.imageData != nil })
   }
