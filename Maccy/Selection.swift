@@ -183,16 +183,23 @@ extension HistoryDragPayload {
     return written
   }
 
-  /// A selection of text and images: the combined document first (WeChat reads it with text and images
-  /// in order), then each image as its own item with a file URL (Telegram and Claude only take images as
-  /// separate files). Empty for any other selection.
-  static func mixedClipboardItems(items: [HistoryItem], directory: URL) -> [NSPasteboardItem] {
-    guard let contents = contents(items: items), isMixed(contents),
-          let combined = combinedItem(contents: contents),
-          (try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)) != nil,
-          let images = try? pasteboardItems(contents: contents.filter { $0.imageData != nil }, directory: directory)
-    else { return [] }
-    return [combined] + images
+  static func chatFriendly(_ data: Data, type: String, fileExtension: String?) -> (Data, String, String) {
+    let kept: [UTType] = [.png, .jpeg, .gif, .webP]
+    if let utType = UTType(type), kept.contains(where: { utType.conforms(to: $0) }) {
+      return (data, type, fileExtension ?? utType.preferredFilenameExtension ?? "img")
+    }
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+          let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+      return (data, type, fileExtension ?? "img")
+    }
+    let output = NSMutableData()
+    guard let destination = CGImageDestinationCreateWithData(output, UTType.png.identifier as CFString, 1, nil) else {
+      return (data, type, fileExtension ?? "img")
+    }
+    let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil)
+    CGImageDestinationAddImage(destination, image, properties)
+    guard CGImageDestinationFinalize(destination) else { return (data, type, fileExtension ?? "img") }
+    return (output as Data, UTType.png.identifier, "png")
   }
 
   static func isMixed(_ contents: [HistoryDragContent]) -> Bool {
@@ -220,8 +227,12 @@ extension HistoryDragPayload {
       let item = NSPasteboardItem()
       if let text = content.text {
         item.setString(text, forType: .string)
-      } else if let data = content.imageData, let type = content.typeIdentifier {
-        let url = directory.appendingPathComponent("Shike-\(index + 1).\(content.fileExtension ?? "img")")
+      } else if let original = content.imageData, let originalType = content.typeIdentifier {
+        // Chat apps take PNG, JPEG, GIF and WebP as photos; a TIFF (the usual macOS image copy) becomes a
+        // plain file in Telegram and is refused by Claude, so other formats are written as PNG.
+        let (data, type, fileExtension) = Self.chatFriendly(original, type: originalType,
+                                                            fileExtension: content.fileExtension)
+        let url = directory.appendingPathComponent("Shike-\(index + 1).\(fileExtension)")
         try data.write(to: url, options: .atomic)
         item.setData(data, forType: NSPasteboard.PasteboardType(type))
         item.setString(url.absoluteString, forType: .fileURL)

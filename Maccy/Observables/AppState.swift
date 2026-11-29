@@ -61,9 +61,14 @@ class AppState: Sendable {
     if !navigator.selection.isEmpty {
       if navigator.isMultiSelectInProgress {
         navigator.isManualMultiSelect = false
-        if Clipboard.shared.copyCombined(navigator.selection.items.map(\.item)) {
+        let items = navigator.selection.items.map(\.item)
+        let action = HistoryItemAction(modifierFlags)
+        if action == .paste || (action == .unknown && Defaults[.pasteByDefault]) {
           popup.close()
-          let action = HistoryItemAction(modifierFlags)
+          if Clipboard.shared.pasteTextAndImagesInTwoSteps(items) { return }
+        }
+        if Clipboard.shared.copyCombined(items) {
+          popup.close()
           if action == .paste || action == .pasteWithoutFormatting
             || (action == .unknown && Defaults[.pasteByDefault]) { Clipboard.shared.paste() }
         } else {
@@ -95,9 +100,11 @@ class AppState: Sendable {
       NSSound.beep()
       return
     }
+    let items = navigator.selection.items.map(\.item)
     navigator.isManualMultiSelect = false
     history.interruptPasteStack()
     popup.close()
+    if !plainText, Clipboard.shared.pasteTextAndImagesInTwoSteps(items) { return }
     Clipboard.shared.paste()
   }
 

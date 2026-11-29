@@ -103,12 +103,11 @@ class Clipboard {
   func copyCombined(_ items: [HistoryItem], plainText: Bool = false) -> Bool {
     // Several images go on the pasteboard like a Finder copy: one item per image, each with a file URL.
     // Telegram reads a combined RTFD document as text and pastes only the line breaks between the images.
-    // Text with images keeps the combined document first and adds the images as separate files.
+    // Text with images stays one combined document (WeChat pastes both; Telegram and Claude take its text).
     if !plainText {
       let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ShikeClipboard")
       try? FileManager.default.removeItem(at: directory)
-      var images = HistoryDragPayload.separateImageItems(items: items, directory: directory)
-      if images.isEmpty { images = HistoryDragPayload.mixedClipboardItems(items: items, directory: directory) }
+      let images = HistoryDragPayload.separateImageItems(items: items, directory: directory)
       if !images.isEmpty {
         images.forEach { $0.setString("", forType: .fromMaccy) }
         pasteboard.clearContents()
@@ -170,7 +169,37 @@ class Clipboard {
     }
   }
 
-  func paste() {
+  /// Text with images, pasted in two steps: first the images as separate files, then the text.
+  /// One paste cannot do both: with image files on the pasteboard, Telegram, Claude and WeChat drop the text.
+  /// In Telegram the text goes into the caption of the image dialog; in Claude it goes into the message.
+  /// Returns false when the selection is not text with images, so the caller pastes as usual.
+  @MainActor
+  func pasteTextAndImagesInTwoSteps(_ items: [HistoryItem]) -> Bool {
+    guard let contents = HistoryDragPayload.contents(items: items),
+          let parts = HistoryDragPayload.chatParts(contents: contents) else { return false }
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ShikeClipboard")
+    try? FileManager.default.removeItem(at: directory)
+    guard (try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)) != nil,
+          let images = try? HistoryDragPayload.pasteboardItems(contents: parts.images, directory: directory),
+          !images.isEmpty else { return false }
+    images.forEach { $0.setString("", forType: .fromMaccy) }
+    pasteboard.clearContents()
+    guard pasteboard.writeObjects(images) else { return false }
+    sync()
+    let text = parts.text
+    paste { [weak self] in
+      // Telegram opens its image dialog and Claude reads the files before the text replaces them.
+      try? await Task.sleep(for: .milliseconds(700))
+      guard let self, !text.isEmpty else { return false }
+      self.copyTextForDrag(text)
+      return true
+    }
+    return true
+  }
+
+  /// `then` runs after the paste shortcut; when it returns true, the shortcut is sent once more
+  /// to the same application, if it is still in front.
+  func paste(then: (@MainActor () async -> Bool)? = nil) {
     guard Accessibility.check() else {
       NSLog("Local paste blocked: Accessibility/PostEvent permission missing; contents remain copied")
       return
@@ -195,6 +224,13 @@ class Clipboard {
       }
       try? await Task.sleep(for: .milliseconds(100))
       guard target.isActive, NSApp.keyWindow == nil else { return }
+      self.postPasteShortcut()
+      guard let then, await then() else { return }
+      try? await Task.sleep(for: .milliseconds(100))
+      guard target.isActive, NSApp.keyWindow == nil else {
+        NSLog("Second paste cancelled: target is no longer in front; the text stays on the clipboard")
+        return
+      }
       self.postPasteShortcut()
     }
   }

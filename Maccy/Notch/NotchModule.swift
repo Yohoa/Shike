@@ -370,6 +370,10 @@ final class NotchModule {
   func transfer(paste: Bool, plainText: Bool = false) {
     let items = selected
     guard !items.isEmpty else { return }
+    if paste, !plainText, Clipboard.shared.pasteTextAndImagesInTwoSteps(items) {
+      collapse()
+      return
+    }
     if items.count == 1, !plainText {
       Clipboard.shared.copy(items[0])
     } else if !Clipboard.shared.copyCombined(items, plainText: plainText) {

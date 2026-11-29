@@ -1,3 +1,4 @@
+import UniformTypeIdentifiers
 import AppKit
 import Defaults
 import KeyboardShortcuts
@@ -306,21 +307,22 @@ final class LocalFixTests: XCTestCase { // swiftlint:disable:this type_body_leng
     XCTAssertTrue(HistoryDragPayload.separateImageItems(items: [red, historyItem("text")], directory: directory).isEmpty)
   }
 
-  func testTextWithImagesKeepsTheDocumentAndAddsEachImageAsAFile() throws {
-    let (red, _) = try dragTestImage(.red)
-    let (blue, _) = try dragTestImage(.blue)
+  func testTiffImagesAreWrittenAsPngFiles() throws {
+    let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 5, pixelsHigh: 4,
+      bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+      colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+    let tiff = try XCTUnwrap(bitmap.tiffRepresentation)
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ShikeTest-\(UUID())")
     defer { try? FileManager.default.removeItem(at: directory) }
-    let items = HistoryDragPayload.mixedClipboardItems(items: [historyItem("caption"), red, blue], directory: directory)
-    XCTAssertEqual(items.count, 3)
-    XCTAssertNotNil(items[0].data(forType: .rtfd))
-    XCTAssertEqual(items[0].string(forType: .string), "caption")
-    for item in items.dropFirst() {
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let content = HistoryDragContent(imageData: tiff, typeIdentifier: UTType.tiff.identifier, fileExtension: "tiff")
+    let items = try HistoryDragPayload.pasteboardItems(contents: [content, content], directory: directory)
+    for item in items {
       let url = try XCTUnwrap(item.string(forType: .fileURL).flatMap(URL.init(string:)))
-      XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+      XCTAssertEqual(url.pathExtension, "png")
+      XCTAssertNotNil(item.data(forType: .png))
+      XCTAssertNil(item.data(forType: .tiff))
     }
-    XCTAssertTrue(HistoryDragPayload.mixedClipboardItems(items: [red, blue], directory: directory).isEmpty)
-    XCTAssertTrue(HistoryDragPayload.mixedClipboardItems(items: [historyItem("a"), historyItem("b")], directory: directory).isEmpty)
   }
 
   func testKeyboardRichPasteKeepsTextAndImage() throws {
