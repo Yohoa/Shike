@@ -105,13 +105,13 @@ class Clipboard {
   /// The conversion and the file writes run off the main thread (large photos took seconds and froze Shike).
   /// The items are transient, so the history does not store this copy again.
   @MainActor
-  private func copyImagesAsFiles(_ contents: [HistoryDragContent]) {
+  private func copyImagesAsFiles(_ contents: [HistoryDragContent], original: Bool = false) {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ShikeClipboard")
     pendingWrite?.cancel()
     pendingWrite = Task { @MainActor [weak self] in
       let files = await Task.detached(priority: .userInitiated) { () -> [(data: Data, type: String, url: URL)]? in
         try? FileManager.default.removeItem(at: directory)
-        return try? HistoryDragPayload.writeImageFiles(contents, directory: directory)
+        return try? HistoryDragPayload.writeImageFiles(contents, directory: directory, original: original)
       }.value
       guard let self, !Task.isCancelled, let files, !files.isEmpty else { return false }
       let items = HistoryDragPayload.imageItems(files)
@@ -124,6 +124,19 @@ class Clipboard {
       self.sync()
       return true
     }
+  }
+
+  /// Finder pastes files: there the images keep their stored bytes and original names, unconverted.
+  var pasteTargetIsFinder: Bool { pasteTarget?.bundleIdentifier == "com.apple.finder" }
+
+  /// Pastes the selected images into Finder as files with their original names and bytes.
+  /// Returns false when the selection has no images or anything other than images.
+  @MainActor
+  func pasteOriginalImageFiles(_ items: [HistoryItem]) -> Bool {
+    guard let images = HistoryDragPayload.separateImageContents(items: items, minimum: 1) else { return false }
+    copyImagesAsFiles(images, original: true)
+    paste()
+    return true
   }
 
   @MainActor
@@ -199,6 +212,11 @@ class Clipboard {
   func pasteTextAndImagesInTwoSteps(_ items: [HistoryItem]) -> Bool {
     guard let contents = HistoryDragPayload.contents(items: items),
           let parts = HistoryDragPayload.chatParts(contents: contents) else { return false }
+    if pasteTargetIsFinder {
+      copyImagesAsFiles(parts.images, original: true)
+      paste()
+      return true
+    }
     copyImagesAsFiles(parts.images)
     let text = parts.text
     paste { [weak self] in

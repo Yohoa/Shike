@@ -65,6 +65,7 @@ class AppState: Sendable {
         let action = HistoryItemAction(modifierFlags)
         if action == .paste || (action == .unknown && Defaults[.pasteByDefault]) {
           popup.close()
+          if Clipboard.shared.pasteTargetIsFinder, Clipboard.shared.pasteOriginalImageFiles(items) { return }
           if Clipboard.shared.pasteTextAndImagesInTwoSteps(items) { return }
         }
         if Clipboard.shared.copyCombined(items) {
@@ -97,7 +98,9 @@ class AppState: Sendable {
       return
     }
     let items = navigator.selection.items.map(\.item)
-    if !plainText, items.count > 1, Clipboard.shared.pasteTextAndImagesInTwoSteps(items) {
+    if !plainText, items.count > 1,
+       (Clipboard.shared.pasteTargetIsFinder && Clipboard.shared.pasteOriginalImageFiles(items))
+        || Clipboard.shared.pasteTextAndImagesInTwoSteps(items) {
       navigator.isManualMultiSelect = false
       history.interruptPasteStack()
       popup.close()

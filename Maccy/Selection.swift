@@ -73,6 +73,8 @@ struct HistoryDragContent: Sendable {
   var fileExtension: String?
   var rtfData: Data?
   var htmlData: Data?
+  /// The name of the file the image was copied with (for example by Kestrel), if any.
+  var fileName: String?
 }
 
 extension HistoryDragPayload {
@@ -86,7 +88,8 @@ extension HistoryDragPayload {
               let type = CGImageSourceGetType(source) as String? else { return nil }
         if let text = item.text, !text.isEmpty { result.append(HistoryDragContent(text: text)) }
         result.append(HistoryDragContent(imageData: data, typeIdentifier: type,
-                                         fileExtension: UTType(type)?.preferredFilenameExtension ?? "img"))
+                                         fileExtension: UTType(type)?.preferredFilenameExtension ?? "img",
+                                         fileName: item.fileURLs.first?.lastPathComponent))
       } else {
         guard item.fileURLs.isEmpty, let value = item.text ?? item.rtf?.string ?? item.html?.string else { return nil }
         result.append(HistoryDragContent(text: value, rtfData: item.rtfData, htmlData: item.htmlData))
@@ -174,21 +177,34 @@ extension HistoryDragPayload {
   }
 
   /// The images of a selection of two or more images; nil for any other selection.
-  static func separateImageContents(items: [HistoryItem]) -> [HistoryDragContent]? {
-    guard items.count > 1, let contents = contents(items: items),
+  static func separateImageContents(items: [HistoryItem], minimum: Int = 2) -> [HistoryDragContent]? {
+    guard items.count >= minimum, let contents = contents(items: items),
           contents.allSatisfy({ $0.imageData != nil }) else { return nil }
     return contents
   }
 
-  /// Converts each image to a chat-friendly format and writes it to `directory`. Slow for large photos,
-  /// so it runs off the main thread; the cheap pasteboard items are made afterwards with `imageItems`.
-  nonisolated static func writeImageFiles(_ contents: [HistoryDragContent], directory: URL) throws
+  /// Writes each image to `directory`, under its original file name when it has one. With `original`, the
+  /// stored bytes are written unchanged (for Finder); otherwise formats that chat apps refuse become PNG.
+  /// Slow for large photos, so it runs off the main thread; the cheap pasteboard items come from `imageItems`.
+  nonisolated static func writeImageFiles(_ contents: [HistoryDragContent], directory: URL, original: Bool = false) throws
     -> [(data: Data, type: String, url: URL)] {
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    var used = Set<String>()
     return try contents.enumerated().compactMap { index, content in
-      guard let original = content.imageData, let originalType = content.typeIdentifier else { return nil }
-      let (data, type, fileExtension) = chatFriendly(original, type: originalType, fileExtension: content.fileExtension)
-      let url = directory.appendingPathComponent("Shike-\(index + 1).\(fileExtension)")
+      guard let stored = content.imageData, let storedType = content.typeIdentifier else { return nil }
+      let (data, type, fileExtension) = original
+        ? (stored, storedType, content.fileExtension ?? "img")
+        : chatFriendly(stored, type: storedType, fileExtension: content.fileExtension)
+      let stem = content.fileName.map { ($0 as NSString).deletingPathExtension }.flatMap { $0.isEmpty ? nil : $0 }
+        ?? "Shike-\(index + 1)"
+      let keepsName = original || data == stored
+      let ext = keepsName ? (content.fileName.map { ($0 as NSString).pathExtension }.flatMap { $0.isEmpty ? nil : $0 } ?? fileExtension)
+                          : fileExtension
+      var name = "\(stem).\(ext)"
+      var copy = 2
+      while used.contains(name.lowercased()) { name = "\(stem) \(copy).\(ext)"; copy += 1 }
+      used.insert(name.lowercased())
+      let url = directory.appendingPathComponent(name)
       try data.write(to: url, options: .atomic)
       return (data, type, url)
     }

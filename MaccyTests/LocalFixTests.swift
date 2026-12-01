@@ -309,6 +309,23 @@ final class LocalFixTests: XCTestCase { // swiftlint:disable:this type_body_leng
     XCTAssertNil(HistoryDragPayload.separateImageContents(items: [red, historyItem("text")]))
   }
 
+  func testOriginalImageFilesKeepTheirBytesAndNames() throws {
+    let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 5, pixelsHigh: 4,
+      bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+      colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+    let tiff = try XCTUnwrap(bitmap.tiffRepresentation)
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ShikeTest-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let named = HistoryDragContent(imageData: tiff, typeIdentifier: UTType.tiff.identifier, fileExtension: "tiff",
+                                   fileName: "DSC01234.tif")
+    let unnamed = HistoryDragContent(imageData: tiff, typeIdentifier: UTType.tiff.identifier, fileExtension: "tiff")
+    let original = try HistoryDragPayload.writeImageFiles([named, named, unnamed], directory: directory, original: true)
+    XCTAssertEqual(original.map(\.url.lastPathComponent), ["DSC01234.tif", "DSC01234 2.tif", "Shike-3.tiff"])
+    XCTAssertEqual(try Data(contentsOf: original[0].url), tiff)
+    let chat = try HistoryDragPayload.writeImageFiles([named], directory: directory.appendingPathComponent("chat"))
+    XCTAssertEqual(chat.map(\.url.lastPathComponent), ["DSC01234.png"])
+  }
+
   func testTiffImagesAreWrittenAsPngFiles() throws {
     let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 5, pixelsHigh: 4,
       bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,

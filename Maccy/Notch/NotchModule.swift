@@ -370,7 +370,9 @@ final class NotchModule {
   func transfer(paste: Bool, plainText: Bool = false) {
     let items = selected
     guard !items.isEmpty else { return }
-    if paste, !plainText, Clipboard.shared.pasteTextAndImagesInTwoSteps(items) {
+    if paste, !plainText, items.count > 1,
+       (Clipboard.shared.pasteTargetIsFinder && Clipboard.shared.pasteOriginalImageFiles(items))
+        || Clipboard.shared.pasteTextAndImagesInTwoSteps(items) {
       collapse()
       return
     }
