@@ -96,15 +96,20 @@ class AppState: Sendable {
       select(flags: plainText ? .shift : [])
       return
     }
+    let items = navigator.selection.items.map(\.item)
+    if !plainText, items.count > 1, Clipboard.shared.pasteTextAndImagesInTwoSteps(items) {
+      navigator.isManualMultiSelect = false
+      history.interruptPasteStack()
+      popup.close()
+      return
+    }
     guard copySelectedItems(plainText: plainText) else {
       NSSound.beep()
       return
     }
-    let items = navigator.selection.items.map(\.item)
     navigator.isManualMultiSelect = false
     history.interruptPasteStack()
     popup.close()
-    if !plainText, Clipboard.shared.pasteTextAndImagesInTwoSteps(items) { return }
     Clipboard.shared.paste()
   }
 

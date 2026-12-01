@@ -66,7 +66,7 @@ import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct HistoryDragContent {
+struct HistoryDragContent: Sendable {
   var text: String?
   var imageData: Data?
   var typeIdentifier: String?
@@ -173,17 +173,37 @@ extension HistoryDragPayload {
     return item
   }
 
-  /// A selection of two or more images, each as its own pasteboard item with a file URL in `directory`.
-  /// Empty for any other selection.
-  static func separateImageItems(items: [HistoryItem], directory: URL) -> [NSPasteboardItem] {
+  /// The images of a selection of two or more images; nil for any other selection.
+  static func separateImageContents(items: [HistoryItem]) -> [HistoryDragContent]? {
     guard items.count > 1, let contents = contents(items: items),
-          contents.allSatisfy({ $0.imageData != nil }),
-          (try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)) != nil,
-          let written = try? pasteboardItems(contents: contents, directory: directory) else { return [] }
-    return written
+          contents.allSatisfy({ $0.imageData != nil }) else { return nil }
+    return contents
   }
 
-  static func chatFriendly(_ data: Data, type: String, fileExtension: String?) -> (Data, String, String) {
+  /// Converts each image to a chat-friendly format and writes it to `directory`. Slow for large photos,
+  /// so it runs off the main thread; the cheap pasteboard items are made afterwards with `imageItems`.
+  nonisolated static func writeImageFiles(_ contents: [HistoryDragContent], directory: URL) throws
+    -> [(data: Data, type: String, url: URL)] {
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    return try contents.enumerated().compactMap { index, content in
+      guard let original = content.imageData, let originalType = content.typeIdentifier else { return nil }
+      let (data, type, fileExtension) = chatFriendly(original, type: originalType, fileExtension: content.fileExtension)
+      let url = directory.appendingPathComponent("Shike-\(index + 1).\(fileExtension)")
+      try data.write(to: url, options: .atomic)
+      return (data, type, url)
+    }
+  }
+
+  static func imageItems(_ files: [(data: Data, type: String, url: URL)]) -> [NSPasteboardItem] {
+    files.map { file in
+      let item = NSPasteboardItem()
+      item.setData(file.data, forType: NSPasteboard.PasteboardType(file.type))
+      item.setString(file.url.absoluteString, forType: .fileURL)
+      return item
+    }
+  }
+
+  nonisolated static func chatFriendly(_ data: Data, type: String, fileExtension: String?) -> (Data, String, String) {
     let kept: [UTType] = [.png, .jpeg, .gif, .webP]
     if let utType = UTType(type), kept.contains(where: { utType.conforms(to: $0) }) {
       return (data, type, fileExtension ?? utType.preferredFilenameExtension ?? "img")

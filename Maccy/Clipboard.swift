@@ -98,24 +98,46 @@ class Clipboard {
     sync()
   }
 
+  /// The image conversion of the latest multi-image copy; a paste waits for it.
+  private var pendingWrite: Task<Bool, Never>?
+
+  /// Puts several images on the pasteboard like a Finder copy: one item per image with a file URL.
+  /// The conversion and the file writes run off the main thread (large photos took seconds and froze Shike).
+  /// The items are transient, so the history does not store this copy again.
+  @MainActor
+  private func copyImagesAsFiles(_ contents: [HistoryDragContent]) {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ShikeClipboard")
+    pendingWrite?.cancel()
+    pendingWrite = Task { @MainActor [weak self] in
+      let files = await Task.detached(priority: .userInitiated) { () -> [(data: Data, type: String, url: URL)]? in
+        try? FileManager.default.removeItem(at: directory)
+        return try? HistoryDragPayload.writeImageFiles(contents, directory: directory)
+      }.value
+      guard let self, !Task.isCancelled, let files, !files.isEmpty else { return false }
+      let items = HistoryDragPayload.imageItems(files)
+      items.forEach {
+        $0.setString("", forType: .fromMaccy)
+        $0.setString("", forType: .transient)
+      }
+      self.pasteboard.clearContents()
+      guard self.pasteboard.writeObjects(items) else { return false }
+      self.sync()
+      return true
+    }
+  }
+
   @MainActor
   @discardableResult
   func copyCombined(_ items: [HistoryItem], plainText: Bool = false) -> Bool {
     // Several images go on the pasteboard like a Finder copy: one item per image, each with a file URL.
     // Telegram reads a combined RTFD document as text and pastes only the line breaks between the images.
     // Text with images stays one combined document (WeChat pastes both; Telegram and Claude take its text).
-    if !plainText {
-      let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ShikeClipboard")
-      try? FileManager.default.removeItem(at: directory)
-      let images = HistoryDragPayload.separateImageItems(items: items, directory: directory)
-      if !images.isEmpty {
-        images.forEach { $0.setString("", forType: .fromMaccy) }
-        pasteboard.clearContents()
-        guard pasteboard.writeObjects(images) else { return false }
-        sync()
-        return true
-      }
+    if !plainText, let images = HistoryDragPayload.separateImageContents(items: items) {
+      copyImagesAsFiles(images)
+      return true
     }
+    pendingWrite?.cancel()
+    pendingWrite = nil
     guard let combined = HistoryDragPayload.clipboardItem(items: items, plainText: plainText) else { return false }
     combined.setString("", forType: .fromMaccy)
     pasteboard.clearContents()
@@ -177,21 +199,19 @@ class Clipboard {
   func pasteTextAndImagesInTwoSteps(_ items: [HistoryItem]) -> Bool {
     guard let contents = HistoryDragPayload.contents(items: items),
           let parts = HistoryDragPayload.chatParts(contents: contents) else { return false }
-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ShikeClipboard")
-    try? FileManager.default.removeItem(at: directory)
-    guard (try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)) != nil,
-          let images = try? HistoryDragPayload.pasteboardItems(contents: parts.images, directory: directory),
-          !images.isEmpty else { return false }
-    images.forEach { $0.setString("", forType: .fromMaccy) }
-    pasteboard.clearContents()
-    guard pasteboard.writeObjects(images) else { return false }
-    sync()
+    copyImagesAsFiles(parts.images)
     let text = parts.text
     paste { [weak self] in
       // Telegram opens its image dialog and Claude reads the files before the text replaces them.
       try? await Task.sleep(for: .milliseconds(700))
       guard let self, !text.isEmpty else { return false }
-      self.copyTextForDrag(text)
+      let item = NSPasteboardItem()
+      item.setString(text, forType: .string)
+      item.setString("", forType: .fromMaccy)
+      item.setString("", forType: .transient)
+      self.pasteboard.clearContents()
+      self.pasteboard.writeObjects([item])
+      self.sync()
       return true
     }
     return true
@@ -212,7 +232,12 @@ class Clipboard {
       NSLog("Local paste cancelled: no external target application")
       return
     }
+    let pendingWrite = pendingWrite
     Task { @MainActor in
+      if let pendingWrite, await pendingWrite.value == false {
+        NSLog("Local paste cancelled: the images could not be written")
+        return
+      }
       if !target.isActive { target.activate(options: []) }
       for _ in 0..<25 {
         if target.isActive && NSApp.keyWindow == nil { break }

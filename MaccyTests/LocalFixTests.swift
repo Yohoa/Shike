@@ -297,14 +297,16 @@ final class LocalFixTests: XCTestCase { // swiftlint:disable:this type_body_leng
     let (blue, _) = try dragTestImage(.blue)
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ShikeTest-\(UUID())")
     defer { try? FileManager.default.removeItem(at: directory) }
-    let items = HistoryDragPayload.separateImageItems(items: [red, blue], directory: directory)
+    let contents = try XCTUnwrap(HistoryDragPayload.separateImageContents(items: [red, blue]))
+    let files = try HistoryDragPayload.writeImageFiles(contents, directory: directory)
+    let items = HistoryDragPayload.imageItems(files)
     XCTAssertEqual(items.count, 2)
     for item in items {
       let url = try XCTUnwrap(item.string(forType: .fileURL).flatMap(URL.init(string:)))
       XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
     }
-    XCTAssertTrue(HistoryDragPayload.separateImageItems(items: [red], directory: directory).isEmpty)
-    XCTAssertTrue(HistoryDragPayload.separateImageItems(items: [red, historyItem("text")], directory: directory).isEmpty)
+    XCTAssertNil(HistoryDragPayload.separateImageContents(items: [red]))
+    XCTAssertNil(HistoryDragPayload.separateImageContents(items: [red, historyItem("text")]))
   }
 
   func testTiffImagesAreWrittenAsPngFiles() throws {
