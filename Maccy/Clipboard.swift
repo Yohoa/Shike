@@ -100,20 +100,32 @@ class Clipboard {
 
   /// The image conversion of the latest multi-image copy; a paste waits for it.
   private var pendingWrite: Task<Bool, Never>?
+  /// The pasteboard change count when `pendingWrite` started. Any other write changes it, so the pending
+  /// write is then stale: it must not overwrite the newer content, and a paste must not wait for it.
+  private var pendingWriteChangeCount = 0
 
   /// Puts several images on the pasteboard like a Finder copy: one item per image with a file URL.
   /// The conversion and the file writes run off the main thread (large photos took seconds and froze Shike).
   /// The items are transient, so the history does not store this copy again.
+  /// Each copy writes into its own folder, so a slow earlier write cannot delete or replace its files.
   @MainActor
   private func copyImagesAsFiles(_ contents: [HistoryDragContent], original: Bool = false) {
-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ShikeClipboard")
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("ShikeClipboard")
+    let directory = root.appendingPathComponent(UUID().uuidString)
+    let startCount = pasteboard.changeCount
     pendingWrite?.cancel()
+    pendingWriteChangeCount = startCount
     pendingWrite = Task { @MainActor [weak self] in
       let files = await Task.detached(priority: .userInitiated) { () -> [(data: Data, type: String, url: URL)]? in
-        try? FileManager.default.removeItem(at: directory)
+        Self.removeOldCopies(in: root)
         return try? HistoryDragPayload.writeImageFiles(contents, directory: directory, original: original)
       }.value
-      guard let self, !Task.isCancelled, let files, !files.isEmpty else { return false }
+      // Cancelled, or the clipboard changed meanwhile (a newer copy here or in another app): keep that content.
+      guard let self, !Task.isCancelled, self.pasteboard.changeCount == startCount,
+            let files, !files.isEmpty else {
+        try? FileManager.default.removeItem(at: directory)
+        return false
+      }
       let items = HistoryDragPayload.imageItems(files)
       items.forEach {
         $0.setString("", forType: .fromMaccy)
@@ -124,6 +136,19 @@ class Clipboard {
       self.sync()
       return true
     }
+  }
+
+  /// Keeps the newest few copy folders, so an app that still reads an earlier paste finds its files,
+  /// and removes the rest so temporary files do not pile up.
+  nonisolated private static func removeOldCopies(in root: URL, keep: Int = 4) {
+    let fileManager = FileManager.default
+    let folders = (try? fileManager.contentsOfDirectory(at: root, includingPropertiesForKeys: [.creationDateKey])) ?? []
+    let sorted = folders.sorted {
+      let first = (try? $0.resourceValues(forKeys: [.creationDateKey]))?.creationDate ?? .distantPast
+      let second = (try? $1.resourceValues(forKeys: [.creationDateKey]))?.creationDate ?? .distantPast
+      return first > second
+    }
+    sorted.dropFirst(keep).forEach { try? fileManager.removeItem(at: $0) }
   }
 
   /// Finder pastes files: there the images keep their stored bytes and original names, unconverted.
@@ -222,7 +247,9 @@ class Clipboard {
     paste { [weak self] in
       // Telegram opens its image dialog and Claude reads the files before the text replaces them.
       try? await Task.sleep(for: .milliseconds(700))
-      guard let self, !text.isEmpty else { return false }
+      // Write the text only while the clipboard still holds the images this paste wrote.
+      guard let self, !text.isEmpty,
+            self.pasteboard.pasteboardItems?.first?.types.contains(.transient) == true else { return false }
       let item = NSPasteboardItem()
       item.setString(text, forType: .string)
       item.setString("", forType: .fromMaccy)
@@ -250,7 +277,9 @@ class Clipboard {
       NSLog("Local paste cancelled: no external target application")
       return
     }
-    let pendingWrite = pendingWrite
+    // Wait only for an image write that is still the latest clipboard content; a stale or failed one
+    // must not block this paste.
+    let pendingWrite = pasteboard.changeCount == pendingWriteChangeCount ? pendingWrite : nil
     Task { @MainActor in
       if let pendingWrite, await pendingWrite.value == false {
         NSLog("Local paste cancelled: the images could not be written")
